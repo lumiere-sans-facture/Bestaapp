@@ -42,9 +42,11 @@ export const poserConsignePurge = (compte, stockage = globalThis.localStorage) =
 /**
  * Exécute la consigne s'il y en a une. À appeler au tout début du
  * démarrage, avant le premier rendu.
+ * @param {(cles: string[]) => void} [apresEffacement]  reçoit les clés
+ *   effacées — pour effacer aussi leur copie rangée ailleurs (IndexedDB).
  * @returns {number} nombre de clés effacées
  */
-export const executerConsignePurge = (stockage = globalThis.localStorage) => {
+export const executerConsignePurge = (stockage = globalThis.localStorage, apresEffacement = null) => {
   try {
     const brut = stockage.getItem(CLE_CONSIGNE_PURGE);
     if (!brut) return 0;
@@ -53,6 +55,7 @@ export const executerConsignePurge = (stockage = globalThis.localStorage) => {
     const aEffacer = clesAPurger(cles, compte);
     aEffacer.forEach((k) => stockage.removeItem(k));
     stockage.removeItem(CLE_CONSIGNE_PURGE);
+    if (apresEffacement && aEffacer.length) apresEffacement(aEffacer);
     return aEffacer.length;
   } catch {
     return 0;

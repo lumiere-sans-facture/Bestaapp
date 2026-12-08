@@ -10,6 +10,7 @@ import { POMPE_KITS } from '../data/pompeKits';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { generatePartnerCode, normaliseCode } from '../utils/referral';
 import { paiementsARecopier } from '../utils/facturePaiements';
+import { lireIdb, ecrireIdb } from './stockageIdb';
 
 export const STORAGE_KEY = 'bestasolar_data';
 
@@ -95,9 +96,13 @@ export const buildInitialState = () => ({
 // volontaires, elles, ne correspondent plus à l'ancienne valeur et sont gardées).
 const CATALOGUE_FIXES = { 'cat-p14r4': 65000, 'cat-p14r5': 70000 };
 
-export const loadState = (scope = null) => {
+/**
+ * Un état relu — de localStorage ou, en débordement, d'IndexedDB — migré vers
+ * la forme courante ; l'état initial s'il est absent, illisible ou d'une
+ * autre version du seed.
+ */
+export const preparerEtat = (saved) => {
   try {
-    const saved = JSON.parse(localStorage.getItem(keyFor(scope)));
     if (saved && saved.version === seed.SEED_VERSION) {
       // Injecte les nouveaux produits du catalogue officiel sans toucher
       // aux données locales (modifications de prix, photos, pistes, devis…)
@@ -244,6 +249,13 @@ export const loadState = (scope = null) => {
   return buildInitialState();
 };
 
+/** État rangé dans localStorage (lecture synchrone). */
+export const loadState = (scope = null) => {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(keyFor(scope))); } catch { saved = null; }
+  return preparerEtat(saved);
+};
+
 // ---- File d'attente de synchronisation ----
 // Ce qui a été modifié sur cet appareil et n'est pas encore confirmé par le
 // serveur. Rangée à PART de l'état : ce n'est pas une donnée métier, elle ne
@@ -288,5 +300,161 @@ export const persist = (state, scope = null) => {
   } catch {
     return false; // quota dépassé / navigation privée
   }
+};
+
+// ---- Débordement vers IndexedDB ----
+// localStorage plafonne à ~5 Mo par application. L'état — catalogue partagé
+// et ses photos compris — peut le dépasser : plus rien ne s'enregistrait sur
+// l'appareil (bandeau « Enregistrement impossible »), pas même la file des
+// envois en attente. Quand l'état ne tient plus, il est rangé dans IndexedDB
+// (stockageIdb.js), qui dispose d'une part de l'espace libre du téléphone, et
+// localStorage ne garde qu'un MARQUEUR à sa place. Toujours sur l'appareil.
+//
+// Le marqueur n'a pas de `version` : relu par une version antérieure de
+// l'app, il donne l'état initial (resynchronisé du serveur), jamais un état
+// tronqué.
+export const MARQUEUR_DEBORDEMENT = '__indexedDB';
+
+const IDB_PAR_DEFAUT = { lire: lireIdb, ecrire: ecrireIdb };
+
+// Clés dont l'état vit dans IndexedDB, pour cette session.
+const enDebordement = new Set();
+
+const estMarqueur = (v) => !!v && typeof v === 'object' && v[MARQUEUR_DEBORDEMENT] === true;
+
+const ecrireLocal = (cle, texte) => {
+  try {
+    localStorage.setItem(cle, texte);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const toutesLesCles = () => {
+  try {
+    return Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Lecture synchrone au lancement : l'état, ou l'indication qu'il est rangé
+ * dans IndexedDB (à relire avec `chargerEtatDebordement`).
+ * @returns {{etat: object} | {debordement: true}}
+ */
+export const lireEtatLocal = (scope = null) => {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(keyFor(scope))); } catch { saved = null; }
+  if (estMarqueur(saved)) {
+    enDebordement.add(keyFor(scope));
+    return { debordement: true };
+  }
+  return { etat: preparerEtat(saved) };
+};
+
+/**
+ * Relit l'état rangé dans IndexedDB. `lu: false` si la lecture a échoué :
+ * l'appelant ne doit alors PAS réécrire par-dessus (il effacerait la vraie
+ * copie avec un état initial).
+ * @returns {Promise<{etat: object, lu: boolean}>}
+ */
+export const chargerEtatDebordement = async (scope = null, idb = IDB_PAR_DEFAUT) => {
+  for (let essai = 0; essai < 2; essai += 1) {
+    try {
+      const texte = await idb.lire(keyFor(scope));
+      return { etat: preparerEtat(texte ? JSON.parse(texte) : null), lu: true };
+    } catch { /* un second essai, puis on renonce */ }
+  }
+  return { etat: buildInitialState(), lu: false };
+};
+
+/**
+ * Copies d'AUTRES périmètres (ancien compte, ancienne organisation sur cet
+ * appareil) qu'on peut effacer pour faire de la place : seulement en mode
+ * SaaS, et seulement celles dont la file d'envoi est vide — le serveur a
+ * tout, rien ne s'y perd. Une copie déjà en débordement (simple marqueur) ne
+ * libère rien : elle est laissée.
+ * @param {string[]} cles   toutes les clés du stockage
+ * @param {string|null} scope  périmètre courant
+ * @param {(cle: string) => string|null} lire
+ */
+export const copiesEffacables = (cles, scope, lire) => {
+  if (!scope) return [];
+  return cles.filter((cle) => {
+    if (!cle.startsWith(`${STORAGE_KEY}_`) || cle === keyFor(scope)) return false;
+    const autre = cle.slice(STORAGE_KEY.length + 1);
+    const file = lire(fileKeyFor(autre));
+    if (file && file !== '{}') return false;
+    try {
+      if (estMarqueur(JSON.parse(lire(cle)))) return false;
+    } catch { /* copie illisible : effaçable */ }
+    return true;
+  });
+};
+
+/**
+ * Enregistre l'état sur l'appareil :
+ *  1. dans localStorage, comme toujours ;
+ *  2. plein : on efface les copies périmées d'autres périmètres, et on réessaie ;
+ *  3. toujours plein : dans IndexedDB, et un marqueur à sa place dans localStorage.
+ * Une fois en débordement, la session continue d'écrire dans IndexedDB.
+ * @returns {Promise<{ou: 'local'|'debordement'|false, effacees: string[]}>}
+ */
+export const enregistrerEtat = async (state, scope = null, idb = IDB_PAR_DEFAUT) => {
+  const cle = keyFor(scope);
+  let texte;
+  try { texte = JSON.stringify(state); } catch { return { ou: false, effacees: [] }; }
+  let effacees = [];
+  if (!enDebordement.has(cle)) {
+    if (ecrireLocal(cle, texte)) return { ou: 'local', effacees };
+    effacees = copiesEffacables(toutesLesCles(), scope, (k) => {
+      try { return localStorage.getItem(k); } catch { return null; }
+    });
+    effacees.forEach((k) => { try { localStorage.removeItem(k); } catch { /* rien à faire */ } });
+    if (effacees.length && ecrireLocal(cle, texte)) return { ou: 'local', effacees };
+  }
+  try {
+    await idb.ecrire(cle, texte);
+  } catch {
+    return { ou: false, effacees };
+  }
+  if (!enDebordement.has(cle)) {
+    // Le marqueur REMPLACE la grosse copie : laissée, elle serait relue au
+    // prochain lancement à la place de celle d'IndexedDB.
+    const marqueur = JSON.stringify({ [MARQUEUR_DEBORDEMENT]: true, le: new Date().toISOString() });
+    if (!ecrireLocal(cle, marqueur)) {
+      try { localStorage.removeItem(cle); } catch { /* rien à faire */ }
+      if (!ecrireLocal(cle, marqueur)) return { ou: false, effacees };
+    }
+    enDebordement.add(cle);
+  }
+  return { ou: 'debordement', effacees };
+};
+
+/** Oublie les débordements de la session (tests). */
+export const reinitialiserDebordement = () => enDebordement.clear();
+
+const DATA_URL_IMAGE = /data:image\/[a-z+.-]+;base64,[A-Za-z0-9+/=]+/g;
+
+/**
+ * Ce qui pèse dans l'état, pour le rapport d'un stockage saturé : la taille
+ * de chaque collection (en caractères, ce que compte le quota) et ses images
+ * rangées en texte. Aucune donnée client — des tailles et des noms de
+ * collection seulement.
+ */
+export const mesurerEtat = (state = {}) => {
+  const collections = Object.entries(state).map(([nom, valeur]) => {
+    const texte = JSON.stringify(valeur ?? null);
+    const images = texte.match(DATA_URL_IMAGE) || [];
+    return {
+      nom,
+      caracteres: texte.length,
+      images: images.length,
+      caracteresImages: images.reduce((t, i) => t + i.length, 0),
+    };
+  }).sort((a, b) => b.caracteres - a.caracteres);
+  return { caracteres: collections.reduce((t, c) => t + c.caracteres, 0), collections };
 };
 

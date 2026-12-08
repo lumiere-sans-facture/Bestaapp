@@ -44,7 +44,7 @@
 
 | Principe | Mise en œuvre | Fichier |
 |---|---|---|
-| **Local-first** | L'app fonctionne à 100 % sans backend ; `localStorage` est la source de vérité, Supabase une réplication optionnelle. | `context/DataContext.jsx` |
+| **Local-first** | L'app fonctionne à 100 % sans backend ; `localStorage` est la source de vérité, Supabase une réplication optionnelle. Plein (≈ 5 Mo), l'état déborde dans IndexedDB, toujours sur l'appareil, et un marqueur le remplace dans `localStorage`. | `context/DataContext.jsx`, `context/dataState.js` (`enregistrerEtat`) |
 | **Backend auto-détecté** | Si `VITE_SUPABASE_*` (ou les variables injectées par l'intégration Vercel↔Supabase) sont présentes, la sync s'active ; sinon mode local. Aucune branche de code morte. | `lib/supabase.js` |
 | **Sync non-destructive** | Réplication par *upsert* + table `tombstones` pour les suppressions + file d'attente persistante → aucune perte de ce qui a été créé OU modifié hors-ligne. | `lib/remoteSync.js`, `utils/fileSync.js` |
 | **Mode public / Pro étanche** | Une seule arborescence de routes montée à la fois ; zéro fuite de données entre l'espace commercial (public) et l'espace entreprise du technicien (Pro). | `App.jsx` (`ModeSwitch`) |
@@ -269,6 +269,13 @@ DÉMARRAGE
   setSyncStatus('online') ; subscribeToChanges()
   échec → statut 'error' (ou 'offline') et REPRISE : délai croissant 5 s → 1 min,
           et immédiate sur `online` / `focus` / retour à l'écran
+
+ENREGISTREMENT SUR L'APPAREIL (debounce 400 ms + pagehide) — enregistrerEtat()
+  1. localStorage[bestasolar_data_<org>]
+  2. plein → efface les copies d'AUTRES organisations sans envoi en attente, réessaie
+  3. toujours plein → IndexedDB (stockageIdb.js) + marqueur { __indexedDB } dans localStorage ;
+     au lancement, le marqueur fait relire l'état dans IndexedDB (écran de chargement)
+  échec complet → bandeau « Enregistrement impossible » ; rapport de tailles au journal
 
 CHANGEMENT LOCAL (effect sur `state`)
   file d'attente = ids modifiés depuis le dernier état répliqué → localStorage

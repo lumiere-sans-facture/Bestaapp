@@ -41,6 +41,9 @@ effet. Procédures détaillées dans `.claude/skills/` (`publier`,
 1. **Local-first.** L'app doit rester 100 % fonctionnelle sans backend. `localStorage`
    est la source de vérité ; Supabase est une réplication *optionnelle*, auto-détectée
    via `isSupabaseConfigured`. Ne jamais rendre un écran dépendant de Supabase.
+   Plein (≈ 5 Mo), l'état déborde dans IndexedDB, toujours sur l'appareil
+   (`enregistrerEtat`, `context/dataState.js`) : ne jamais écrire l'état dans
+   `localStorage` en direct.
 2. **Accès backend uniquement via `src/lib/remoteSync.js`.** Aucun composant ni contexte
    n'appelle `supabase.from(...)` directement (sauf `lib/supabase.js` et l'auth dans
    `context/AuthContext.jsx`). Toute nouvelle I/O distante passe par ce module.

@@ -178,7 +178,7 @@ function AppRoutes() {
   }
 
   return (
-    <DataProvider>
+    <DataProvider chargement={<LoadingShell />}>
       <ModeProvider>
         <CartProvider>
           <ToastProvider>

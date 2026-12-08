@@ -5,6 +5,18 @@ généré à partir de l'historique Git (une entrée par commit sur `main` ou su
 la branche de travail en cours). Les numéros entre parenthèses renvoient aux
 pull requests correspondantes sur GitHub.
 
+## 2026-12-08
+- **Mémoire du téléphone saturée : plus de bandeau « Enregistrement impossible », plus de perte.**
+  - **Cause.** L'app enregistre toutes ses données d'un bloc dans `localStorage`, plafonné à environ 5 Mo par application. Ce bloc contient le catalogue partagé (produits, kits, formations) avec ses photos ajoutées dans l'app, rangées en texte (60 à 120 k chacune). S'y ajoutent les copies d'autres comptes ou d'anciennes organisations utilisés sur le même téléphone, jamais effacées. Une fois le plafond atteint, plus rien ne s'enregistrait : ni l'état, ni la file des envois en attente, et même la session de connexion pouvait ne plus se réécrire. Hors connexion, les dernières modifications étaient perdues à la fermeture. Le scénario de test le reproduit sur l'ancien code : client créé, bandeau, client disparu au rechargement.
+  - **Correction** (`enregistrerEtat`, `context/dataState.js`), en trois temps :
+    1. On écrit dans `localStorage`, comme avant.
+    2. Si c'est plein, on efface les copies d'autres organisations qui n'ont aucun envoi en attente (le serveur a tout), puis on réessaie.
+    3. Si c'est toujours plein, l'état est rangé dans IndexedDB (une part de l'espace libre du téléphone, toujours sur l'appareil), et un marqueur le remplace dans `localStorage`. Au lancement, ce marqueur fait relire l'état dans IndexedDB, derrière l'écran de chargement, avant que la synchronisation ne démarre.
+  - Le bandeau ne reste que si IndexedDB est lui aussi indisponible. Une copie débordée illisible au lancement n'est jamais écrasée par un état vide.
+  - Un rapport de saturation part au journal des erreurs une fois par session. Il donne les tailles par collection et le nombre d'images, jamais de donnée client.
+  - La suppression de compte efface aussi la copie IndexedDB.
+  - Tests : 13 unitaires (`stockageDebordement.test.js`), plus les scénarios `e2e/stockage-sature.mjs` (10 vérifications) et `e2e/stockage-sature-saas.mjs` (8, mode connecté).
+
 ## 2026-11-13
 - **Espace Pro : le rappel d'identifiant fiscal suit le pays de l'entreprise.**
   - Le bandeau de « Devis & Factures » disait à tous les abonnés « Vos factures ne portent pas d'NIF. Il est obligatoire sur une facture au Togo », même à une entreprise au Bénin. Il reprend maintenant le sigle et le pays de l'entreprise (`data/pays.js`), comme le champ de « Mon entreprise » : « Vos factures ne portent pas votre IFU. Il est obligatoire sur une facture au Bénin ». De même NIF au Togo, au Mali et au Niger, NCC en Côte d'Ivoire, NINEA au Sénégal, NIU au Cameroun et IFU au Burkina Faso. Au passage, « d'NIF » devient « votre NIF ».
